@@ -112,6 +112,7 @@ begin
     begin
         alu_func_r     = `ALU_ADD;
         alu_input_a_r  = opcode_ra_operand_i;
+        alu_input_a_r_tag  = opcode_ra_operand_i_tag;
         alu_input_b_r  = opcode_rb_operand_i;
     end
     else if ((opcode_opcode_i & `INST_AND_MASK) == `INST_AND) // and
@@ -126,6 +127,28 @@ begin
         alu_input_a_r  = opcode_ra_operand_i;
         alu_input_b_r  = opcode_rb_operand_i;
     end
+
+    alu_input_a_r = (
+        (((opcode_opcode_i & `INST_ADD_MASK) == `INST_ADD) & opcode_ra_operand_i) // -> ift_and_precise(opcode_opcode_i, opcode_opcode_i_tag, opcode_ra_operand_i, opcode_ra_operand_i_tag)
+        | (((opcode_opcode_i & `INST_AND_MASK) == `INST_AND) & opcode_ra_operand_i)
+        | (((opcode_opcode_i & `INST_OR_MASK) == `INST_OR) & opcode_ra_operand_i)
+        | ((<not of all the above conditions>) && 32'b0) // <- not even needed because it'll be 0 already anyway
+    );
+
+    clause_1_tag = ift_and_precise(opcode_opcode_i, opcode_opcode_i_tag, opcode_ra_operand_i, opcode_ra_operand_i_tag);
+    clause_2_tag = ift_and_precise(opcode_opcode_i, opcode_opcode_i_tag, opcode_ra_operand_i, opcode_ra_operand_i_tag);
+    clause_3_tag = ift_and_precise(opcode_opcode_i, opcode_opcode_i_tag, opcode_ra_operand_i, opcode_ra_operand_i_tag);
+
+    alu_input_a_r_tag = ift_or3_precise(
+        (((opcode_opcode_i & `INST_ADD_MASK) == `INST_ADD) & opcode_ra_operand_i), // <- cause_1
+        clause_1_tag,
+        (((opcode_opcode_i & `INST_AND_MASK) == `INST_AND) & opcode_ra_operand_i), // <- cause_2
+        clause_2_tag,
+        (((opcode_opcode_i & `INST_OR_MASK) == `INST_OR) & opcode_ra_operand_i), // <- cause_3
+        clause_3_tag
+    );
+
+    // Ignore everything below.
     else if ((opcode_opcode_i & `INST_SLL_MASK) == `INST_SLL) // sll
     begin
         alu_func_r     = `ALU_SHIFTL;
@@ -374,12 +397,15 @@ begin
 end
 
 reg        branch_taken_q;
+reg branch_taken_q_tag;
+
 reg        branch_ntaken_q;
 reg [31:0] pc_x_q;
 reg [31:0] pc_m_q;
 reg        branch_call_q;
 reg        branch_ret_q;
 reg        branch_jmp_q;
+
 
 always @ (posedge clk_i or posedge rst_i)
 if (rst_i)
@@ -391,6 +417,7 @@ begin
     branch_call_q    <= 1'b0;
     branch_ret_q     <= 1'b0;
     branch_jmp_q     <= 1'b0;
+    branch_taken_q_tag <= rst_i_tag;
 end
 else if (opcode_valid_i)
 begin
@@ -402,6 +429,27 @@ begin
     branch_jmp_q     <= branch_r && opcode_valid_i && branch_jmp_r;
     pc_m_q           <= opcode_pc_i;
 end
+
+// Block above, for branch_taken_q, equivalent to:
+always @ (posedge clk_i or posedge rst_i)
+branch_taken_q <= (
+    (rst_i && 1'b0) // <- 1'b0 is the default value
+    || (~rst_i && opcode_valid_i && (branch_r && opcode_valid_i & branch_taken_r))
+    || (~rst_i && ~opcode_valid_i && branch_taken_q)
+);
+
+// Block above, for branch_ntaken_q, equivalent to:
+always @ (posedge clk_i or posedge rst_i)
+branch_taken_q_tag <= ift_or3_precise(
+    rst_i && 1'b0,
+    ift_and_precise(rst_i, rst_i_tag, 1'b0, 1'b0) // <- 1'b0 is the default value
+
+    (~rst_i && opcode_valid_i && (branch_r && opcode_valid_i & branch_taken_r)),
+    // Tag of that thing ^,
+
+    (~rst_i && ~opcode_valid_i && branch_taken_q),
+    // Tag of that thing ^
+);
 
 assign branch_request_o   = branch_taken_q | branch_ntaken_q;
 assign branch_is_taken_o  = branch_taken_q;
